@@ -37,13 +37,15 @@ def main() -> None:
     ap.add_argument("--duration", type=float, default=None, help="max wall seconds")
     ap.add_argument("--inject", action="append", default=[], help="SPEC@sim_seconds_after_start, e.g. S1+S3+S4@3600")
     ap.add_argument("--stealth", type=float, default=0.0)
+    ap.add_argument("--flows", action="store_true", help="also simulate VPC flow logs and run the FL001-FL003 correlation rules")
+    ap.add_argument("--out", default="reports/live_ttd.json")
     a = ap.parse_args()
 
     base = joblib.load(Path(a.models) / "baseline.joblib")
     model = None if a.no_anomaly else AnomalyModel.load(Path(a.models) / "anomaly_global.joblib")
     start = datetime.strptime(a.start, "%Y-%m-%d") + timedelta(hours=a.start_hour)
     eng = LiveEngine(a.db, base, model, speed=a.speed, scale=a.scale, start=a.start, start_hour=a.start_hour,
-                     until=start + timedelta(hours=a.sim_hours), suppressions=SuppressionList(path="reports/suppressions_live.json"))
+                     until=start + timedelta(hours=a.sim_hours), suppressions=SuppressionList(path="reports/suppressions_live.json"), flows=a.flows)
     schedule = []
     for item in a.inject:
         spec, off = item.split("@")
@@ -88,8 +90,10 @@ def main() -> None:
            "ttd_sim_p95_s": float(ttd.ttd_sim_s.quantile(0.95)) if len(ttd) else None,
            "pipeline_latency_p50_ms": float(ttd.latency_ms.median()) if len(ttd) else None,
            "pipeline_latency_p95_ms": float(ttd.latency_ms.quantile(0.95)) if len(ttd) else None, "per_injection": ttd.to_dict("records")}
-    Path("reports").mkdir(exist_ok=True)
-    json.dump(out, open("reports/live_ttd.json", "w"), indent=1, default=str)
+    if a.flows:
+        out["flow_records"] = s["flow_records"]
+    Path(a.out).parent.mkdir(exist_ok=True)
+    json.dump(out, open(a.out, "w"), indent=1, default=str)
 
 
 if __name__ == "__main__":

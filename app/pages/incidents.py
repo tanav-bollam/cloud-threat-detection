@@ -22,7 +22,7 @@ def incidents_tab() -> None:
     f1, f2, f3, f4 = st.columns([2, 2, 2, 3])
     sev = f1.multiselect("Severity", SEVS, default=SEVS, key="inc_sev")
     status = f2.multiselect("Status", D.STATUSES, default=["Open", "Investigating"], key="inc_status")
-    layers = f3.multiselect("Detected by", ["rule", "anomaly", "ip"], default=[], key="inc_layers", placeholder="any layer")
+    layers = f3.multiselect("Detected by", ["rule", "anomaly", "ip", "flow"], default=[], key="inc_layers", placeholder="any layer")
     text = f4.text_input("Search title / identity / IP", key="inc_text")
     if inc.empty:
         st.info("No incidents yet.")
@@ -62,7 +62,7 @@ def alerts_tab() -> None:
     al = D.df(C.cur(), "SELECT alert_id, detected_at, severity, source, rule_id, title, identity, source_ip, risk, mitre_tactic, incident_id, status FROM alerts ORDER BY detected_at DESC")
     f1, f2, f3, f4 = st.columns([2, 2, 2, 3])
     sev = f1.multiselect("Severity", SEVS, default=SEVS, key="al_sev")
-    layer = f2.multiselect("Layer", ["rule", "anomaly", "ip"], default=["rule", "anomaly", "ip"], key="al_layer")
+    layer = f2.multiselect("Layer", ["rule", "anomaly", "ip", "flow"], default=["rule", "anomaly", "ip", "flow"], key="al_layer")
     status = f3.multiselect("Status", D.STATUSES, default=["Open", "Investigating"], key="al_status")
     text = f4.text_input("Search title / identity / IP / rule", key="al_text")
     if al.empty:

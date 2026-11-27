@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import random
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -89,6 +90,28 @@ def _benign(rng: random.Random, inst: Inst, w: datetime, account: str, fl: list[
         fl.append(_flow(rng, inst, w, account, src=_public_ip(rng), dst=inst.private_ip, sport=eph(), dport=22, direction="ingress", action="REJECT", packets=(1, 3)))
 
 
+def _pools(rng: random.Random) -> list[tuple[str, int]]:
+    return [(f"{p}.{rng.randint(1, 250)}.{rng.randint(1, 250)}.{rng.randint(1, 250)}", rng.choice(MINING_PORTS)) for p in (45, 94, 148, 185)]
+
+
+def _window_records(rng: random.Random, inst: Inst, w: datetime, account: str, pools: list, exposed_at: list, flows: list[dict]) -> None:
+    """Everything one instance records in the 10-minute window starting at `w` (shared by the batch generator and the live simulator)."""
+    if inst.role != "miner":
+        _benign(rng, inst, w, account, flows)
+    if inst.role == "miner" and w >= inst.launched + timedelta(minutes=2) and w <= inst.launched + timedelta(hours=6):
+        pool_ip, port = pools[int(inst.instance_id[-4:], 16) % len(pools)]          # stable across runs (str hash() is randomised per process)
+        for _ in range(rng.randint(2, 4)):
+            flows.append(_flow(rng, inst, w, account, src=inst.private_ip, dst=pool_ip, sport=rng.randint(32768, 60999), dport=port, direction="egress",
+                               packets=(30, 220), bytes_per_packet=(60, 200)))
+    elif inst.role == "miner":
+        flows.append(_flow(rng, inst, w, account, src=inst.private_ip, dst=_public_ip(rng), sport=rng.randint(32768, 60999), dport=443, direction="egress"))
+    for ts in exposed_at:
+        if inst.role in ("miner", "web") and ts <= w <= ts + timedelta(hours=3):
+            for _ in range(rng.randint(2, 4)):
+                flows.append(_flow(rng, inst, w, account, src=_public_ip(rng), dst=inst.private_ip, sport=rng.randint(32768, 60999), dport=22, direction="ingress",
+                                   packets=(5, 40)))
+
+
 def generate_flows(con, cfg: dict, seed: int = 0) -> pd.DataFrame:
     """Build the `flows` table for the dataset in `con` (needs events; labels are optional and only used to mark simulated mining)."""
     rng = random.Random(f"flows-{seed}")
@@ -121,7 +144,7 @@ def generate_flows(con, cfg: dict, seed: int = 0) -> pd.DataFrame:
         for t, region in con.execute("SELECT e.event_time, e.aws_region FROM events e JOIN labels l USING (event_id) "
                                      "WHERE e.event_name = 'AuthorizeSecurityGroupIngress' AND l.is_malicious AND l.scenario_id = 'S7'").fetchall():
             exposure.setdefault(region, []).append(pd.Timestamp(t).to_pydatetime())
-    pools = [(f"{p}.{rng.randint(1, 250)}.{rng.randint(1, 250)}.{rng.randint(1, 250)}", rng.choice(MINING_PORTS)) for p in (45, 94, 148, 185)]
+    pools = _pools(rng)
     flows: list[dict] = []
     w = t0
     while w <= t1:
@@ -131,23 +154,68 @@ def generate_flows(con, cfg: dict, seed: int = 0) -> pd.DataFrame:
             gone = deleted.get(inst.flow_log_id)
             if gone is not None and w >= gone:                # the flow log was deleted: nothing is recorded any more
                 continue
-            if inst.role != "miner":
-                _benign(rng, inst, w, account, flows)
-            if inst.role == "miner" and w >= inst.launched + timedelta(minutes=2) and w <= inst.launched + timedelta(hours=6):
-                pool_ip, port = pools[int(inst.instance_id[-4:], 16) % len(pools)]          # stable across runs (str hash() is randomised per process)
-                for _ in range(rng.randint(2, 4)):
-                    flows.append(_flow(rng, inst, w, account, src=inst.private_ip, dst=pool_ip, sport=rng.randint(32768, 60999), dport=port, direction="egress",
-                                       packets=(30, 220), bytes_per_packet=(60, 200)))
-            elif inst.role == "miner":
-                flows.append(_flow(rng, inst, w, account, src=inst.private_ip, dst=_public_ip(rng), sport=rng.randint(32768, 60999), dport=443, direction="egress"))
-            for ts in exposure.get(inst.region, []):
-                if inst.role in ("miner", "web") and ts <= w <= ts + timedelta(hours=3):
-                    for _ in range(rng.randint(2, 4)):
-                        flows.append(_flow(rng, inst, w, account, src=_public_ip(rng), dst=inst.private_ip, sport=rng.randint(32768, 60999), dport=22, direction="ingress",
-                                           packets=(5, 40)))
+            _window_records(rng, inst, w, account, pools, exposure.get(inst.region, []), flows)
         w += WINDOW
     df = pd.DataFrame(flows)
     if len(df) and deleted:     # records are placed randomly inside each 10-minute window: drop any that fall after the flow log was deleted
         cut = df["flow_log_id"].map(lambda f: deleted.get(f))
         df = df[~(cut.notna() & (df["start_time"] >= cut))]
     return df.sort_values("start_time").reset_index(drop=True) if len(df) else df
+
+
+class LiveFlowSimulator:
+    """The same traffic model, produced window by window while a stream is replayed (generation side: it may see ground-truth labels).
+
+    `observe` is called with each CloudTrail record as it is emitted; `advance(t)` returns the records of every 10-minute window that
+    ended at or before `t`. Each instance and each (window, instance) pair has its own random stream, and every effect is gated on its
+    event time, so the output does not depend on how far ahead of `advance` the observer already is.
+    """
+
+    def __init__(self, cfg: dict, start: datetime, seed: int = 0):
+        self.account = cfg["org"]["account_id"]
+        self.seed = seed
+        self.next = pd.Timestamp(start).floor("10min").to_pydatetime()
+        self.instances = fleet(self.account, list(cfg["org"]["home_regions"]), self.next, random.Random(f"flows-live-{seed}"))
+        for inst in self.instances:
+            inst.flow_log_id = flow_log_id_for(self.account, inst.region)
+        self.pools = _pools(random.Random(f"flows-live-pools-{seed}"))
+        self.deleted: dict[str, datetime] = {}
+        self.exposure: dict[str, list[datetime]] = {}
+        self._lock = threading.Lock()
+
+    def observe(self, rec: dict, label: dict | None = None) -> None:
+        name, region = rec.get("eventName"), rec.get("awsRegion")
+        if rec.get("errorCode") or name not in ("RunInstances", "DeleteFlowLogs", "AuthorizeSecurityGroupIngress"):
+            return
+        t = datetime.strptime(rec["eventTime"], "%Y-%m-%dT%H:%M:%SZ")
+        mining = bool(label and label.get("is_malicious") and label.get("scenario_id") == "S7")
+        with self._lock:
+            if name == "RunInstances":
+                for it in ((rec.get("responseElements") or {}).get("instancesSet") or {}).get("items", []):
+                    rng = random.Random(f"flows-live-{self.seed}-{it['instanceId']}")
+                    ip = f"10.{200 + rng.randint(0, 49)}.{rng.randint(0, 255)}.{rng.randint(4, 250)}"
+                    inst = Inst(it["instanceId"], region, ip, "miner" if mining else "worker", t, _eni(rng))
+                    inst.flow_log_id = flow_log_id_for(self.account, region)
+                    self.instances.append(inst)
+            elif name == "DeleteFlowLogs":
+                fid = (((rec.get("requestParameters") or {}).get("DeleteFlowLogsRequest") or {}).get("FlowLogId") or {}).get("content")
+                if fid:
+                    self.deleted.setdefault(fid, t)
+            elif mining:
+                self.exposure.setdefault(region, []).append(t)
+
+    def advance(self, until: datetime) -> list[dict]:
+        out: list[dict] = []
+        with self._lock:
+            while self.next + WINDOW <= until:
+                w = self.next
+                for inst in sorted(self.instances, key=lambda i: i.instance_id):
+                    gone = self.deleted.get(inst.flow_log_id)
+                    if inst.launched > w + WINDOW or (gone is not None and w >= gone):
+                        continue
+                    mine: list[dict] = []
+                    _window_records(random.Random(f"flows-live-{self.seed}-{inst.instance_id}-{w:%Y%m%d%H%M}"), inst, w, self.account, self.pools,
+                                    self.exposure.get(inst.region, []), mine)
+                    out += [r for r in mine if gone is None or r["start_time"] < gone]
+                self.next += WINDOW
+        return sorted(out, key=lambda r: (r["start_time"], r["instance_id"], r["srcport"]))

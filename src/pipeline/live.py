@@ -25,6 +25,7 @@ import pandas as pd
 from src.detection import features as F
 from src.detection.explain import explain
 from src.detection.features import Baseline, compute_windows
+from src.detection.flow_correlation import flow_alerts
 from src.detection.iforest import AnomalyModel, windows_to_alerts
 from src.detection.incidents import group_alerts
 from src.detection.ip_analysis import IpAnalyzer
@@ -33,6 +34,7 @@ from src.detection.scoring import load_config, score_alert
 from src.detection.triage import SuppressionList
 from src.generator.attacks import AttackRunner
 from src.generator.benign import BenignGenerator
+from src.generator.flows import LiveFlowSimulator
 from src.generator.world import build_world, load_yaml
 from src.pipeline import storage
 from src.pipeline.batch import org_context
@@ -72,6 +74,7 @@ class GroundTruth:
         self.emit_wall: dict[str, float] = {}
         self.done: set[str] = set()
         self._pending_labels: list[dict] = []
+        self.flow_sim: Optional[LiveFlowSimulator] = None        # network side of the simulation, set when flow logs are on
 
     def register_events(self, events: list[tuple[dict, Optional[dict]]]) -> None:
         for rec, lab in events:
@@ -90,6 +93,8 @@ class GroundTruth:
         eid = rec["eventID"]
         if eid in self.event_inj:
             self.emit_wall[eid] = wall
+        if self.flow_sim is not None:
+            self.flow_sim.observe(rec, self.labels.get(eid))
         if eid in self.labels:
             self._pending_labels.append({"event_id": eid, **self.labels[eid]})
 
@@ -233,11 +238,12 @@ class Detector(threading.Thread):
         self.ip = IpAnalyzer(cfg["ip"], engine.baseline)
         self.buffer: deque = deque()
         self.next_boundary: Optional[pd.Timestamp] = None
+        self.flow_seen: set = set()
         self.alerts: dict[str, Alert] = {}
         self.open_anom: dict[str, tuple[Alert, pd.Timestamp]] = {}
         self.written_incident: dict[str, str] = {}
         self.written_sig: dict[str, tuple] = {}
-        self.stats = {"events": 0, "alerts": 0, "suppressed": 0, "anomaly_steps": 0, "last_step_ms": 0.0, "last_event_time": None}
+        self.stats = {"events": 0, "alerts": 0, "suppressed": 0, "anomaly_steps": 0, "last_step_ms": 0.0, "last_event_time": None, "flow_records": 0}
         self.idle = threading.Event()
         self.done = threading.Event()
         self.error: Optional[BaseException] = None
@@ -305,7 +311,26 @@ class Detector(threading.Thread):
         self.e.on_batch_persisted()
         self.stats["events"] += len(rows)
         self.stats["last_event_time"] = last_t
+        if self.e.flow_sim is not None:
+            new += self._flow_step(last_t)
         self._ingest(new, touched, last_t)
+
+    def _flow_step(self, now: pd.Timestamp) -> list[Alert]:
+        """Store the flow records of every window that has closed, then correlate them with CloudTrail. Each finding is raised once."""
+        records = self.e.flow_sim.advance(now.to_pydatetime())
+        if not records:
+            return []
+        with self.e.lock:
+            storage.insert_flows(self.e.con, pd.DataFrame(records), replace=False)
+            found = flow_alerts(self.e.con)
+        self.stats["flow_records"] += len(records)
+        fresh = []
+        for a in found:
+            key = (a.rule_id, a.event_id, a.event_time)
+            if key not in self.flow_seen:
+                self.flow_seen.add(key)
+                fresh.append(a)
+        return fresh
 
     def _anomaly_step(self, boundary: pd.Timestamp) -> tuple[list[Alert], list[Alert]]:
         t0 = time.time()
@@ -400,7 +425,7 @@ class LiveEngine:
                  scale: float = 0.3, seed: int = 777, world_seed: int = 42, start: str = "2025-01-13", start_hour: float = 9.0, days: int = 2,
                  until: Optional[datetime] = None, retain_min: int = 120, suppressions: Optional[SuppressionList] = None,
                  disabled_rules: Optional[set] = None, queue_size: int = 20000, fresh: bool = True, cfg: Optional[dict] = None,
-                 seed_db: Optional[str | Path] = None, dedupe_s: Optional[float] = None):
+                 seed_db: Optional[str | Path] = None, dedupe_s: Optional[float] = None, flows: bool = False):
         self.cfg = cfg or load_config()
         self.baseline, self.model = baseline, model
         if baseline is None:
@@ -432,6 +457,8 @@ class LiveEngine:
         start_dt = datetime.strptime(start, "%Y-%m-%d")
         base = BenignGenerator(self.world, seed, start_dt, days, scale).generate()
         self.truth.register_events(base)
+        self.flow_sim = LiveFlowSimulator(org, start_dt + timedelta(hours=start_hour), seed) if flows else None
+        self.truth.flow_sim = self.flow_sim
         self.runner = AttackRunner(self.world, seed)
         self.streamer = Streamer(base, self.queue, self.truth, start_dt + timedelta(hours=start_hour), speed, until)
         self.detector = Detector(self)

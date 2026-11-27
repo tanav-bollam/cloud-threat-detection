@@ -78,6 +78,7 @@ def get_engine(token: int = 0) -> LiveEngine:
     eng = LiveEngine(_env("CTD_DB", "data/live.duckdb"), base, model, speed=_env("CTD_SPEED", 120.0), scale=_env("CTD_SCALE", 0.3),
                      world_seed=_env("CTD_WORLD_SEED", 42), start=start, start_hour=hour, days=_env("CTD_DAYS", 2), until=until,
                      suppressions=SuppressionList(path=_env("CTD_SUPPRESSIONS", "data/suppressions.json")),
+                     flows=str(_env("CTD_FLOWS", "1")) != "0",
                      seed_db=None if _env("CTD_NO_SNAPSHOT", "") else _env("CTD_SEED_DB", str(ROOT / "demo" / "demo_snapshot.duckdb")))
     from src import settings as S
     S.apply(eng, S.load())                                  # saved user settings (disabled rules, dedupe window, sensitivity, webhook)
