@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Optional
 
 from src.integrations.webhook import WebhookNotifier, valid_url
+from src.summaries.client import OllamaError, check_model
+from src.summaries.generate import DEFAULT_MODEL
 
 
 @dataclass
@@ -17,6 +19,8 @@ class Settings:
     anomaly_sensitivity: float = 0.0         # added to every anomaly threshold: negative = more sensitive (more alerts), positive = fewer
     webhook_url: str = ""
     webhook_min_severity: str = "HIGH"
+    llm_enabled: bool = False                # optional incident summaries from a LOCAL Ollama model (the server URL comes from the environment only)
+    llm_model: str = DEFAULT_MODEL
 
     def validate(self) -> list[str]:
         errs = []
@@ -28,6 +32,10 @@ class Settings:
             errs.append("Webhook URL must start with http:// or https://.")
         if self.webhook_min_severity not in ("LOW", "MEDIUM", "HIGH", "CRITICAL"):
             errs.append("Unknown webhook severity.")
+        try:
+            check_model(self.llm_model)
+        except OllamaError as ex:
+            errs.append(f"Summary model: {ex}.")
         return errs
 
 

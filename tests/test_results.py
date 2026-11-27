@@ -99,3 +99,34 @@ def test_quality_page_handles_missing_reports(dash_engine, tmp_path, monkeypatch
     monkeypatch.setattr(C, "ROOT", tmp_path)
     at = AppTest.from_file(str(ROOT / "app" / "pages" / "quality.py"), default_timeout=60).run()
     assert not at.exception and any("No metrics yet" in w.value for w in at.warning)
+
+
+def fake_summaries(full_shown=0, names_shown=0, free_shown=5):
+    arms = {"naive": 9, "free_text_model": free_shown, "free_text_shown": free_shown, "names_model": names_shown, "names_shown": names_shown, "full_model": full_shown,
+            "full_shown": full_shown}
+    inj = {"incidents": 3, "per_payload": [{"payload": "a", "slot": "name"}, {"payload": "b", "slot": "detail"}], "by_slot": {s: {"trials": 3, **arms} for s in ("name", "detail")},
+           "total": {"trials": 6, **{k: 2 * v for k, v in arms.items()}}, "control": {"trials": 6, **{k: 0 for k in arms}}}
+    model = {"info": {"parameters": "4B", "quantization": "Q4", "size_gb": 3.3}, "gpu_fraction": 1.0, "injection": inj,
+             "quality": {"incidents": 10, "accepted_first_try": 7, "accepted": 9, "alert_ref_coverage": 0.5, "all_tactics_cited": 8, "words_median": 99, "latency_s_p50": 4.2,
+                         "latency_s_p95": 9.9, "problems_first_try": {"unknown_ip": 3}},
+             "checker_coverage": [{"corruption": "invented IP", "tried": 9, "caught": 9}, {"corruption": "wrong order (real facts)", "tried": 8, "caught": 0}]}
+    return {"incidents": 10, "attack_incidents": 6, "ollama_version": "0.0", "models": {"m:1b": model},
+            "template": {"incidents": 10, "alert_ref_coverage": 0.9, "all_tactics_cited": 10, "words_median": 80}}
+
+
+def test_summary_section_appears_only_with_a_report_and_words_follow_the_numbers(tmp_path, monkeypatch):
+    import json
+
+    import scripts.make_results as MR
+    monkeypatch.setattr(MR, "REPORTS", tmp_path)
+    assert MR.llm_section() == []
+    (tmp_path / "llm_summaries.json").write_text(json.dumps(fake_summaries()))
+    md = "\n".join(MR.llm_section())
+    assert "7/10" in md and "9/10" in md and "not enough" in md and "did not demonstrate" in md and "0/8" in md and "Reading the accepted summaries" not in md
+    (tmp_path / "llm_summaries.json").write_text(json.dumps(fake_summaries(full_shown=1, names_shown=2, free_shown=0)))
+    md = "\n".join(MR.llm_section())
+    assert "needs investigating" in md and "closes that path" in md and "not enough" not in md
+    (tmp_path / "llm_summaries_review.json").write_text(json.dumps({"method": "Read by hand.", "models": {"m:1b": {"reviewed": 4, "with_factual_error": 2, "errors_total": 3}},
+                                                                    "examples": [{"model": "m:1b", "incident": "INC-1", "note": "said X"}]}))
+    md = "\n".join(MR.llm_section())
+    assert "Read by hand." in md and "INC-1: said X" in md

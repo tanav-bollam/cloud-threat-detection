@@ -10,6 +10,7 @@ import streamlit as st
 
 from app import common as C
 from app import data as D
+from app import summary_ui
 from src import navigator, reporting
 from src.detection.rules_engine import load_rules
 
@@ -66,8 +67,17 @@ with st.container(border=True):
         st.toast("Saved")
         st.rerun()
 
-# ------------------------------------------------------------------ timeline
+# ------------------------------------------------------------------ report data + plain-language summary
 tl = D.incident_timeline(cur, inc, alerts, eng.org_known_ips)
+flag_ev = tl[tl["flag"] != "CONTEXT"] if not tl.empty else tl
+rep_tl = [{"time": str(r.event_time), "identity": r.identity, "ip": r.source_ip, "event": r.event_name, "region": r.aws_region,
+           "error": r.error_code, "risk": r.flag} for r in flag_ev.itertuples()]
+raw = D.raw_events(cur, list(flag_ev["event_id"])) if not flag_ev.empty else []
+rep = reporting.build_report(inc, json.loads(alerts.drop(columns=["matched_event_ids"]).to_json(orient="records", date_format="iso")), rep_tl, raw,
+                             notes=st.session_state.get(f"nt_{iid}", inc.get("notes") or ""))
+rep["narrative"] = summary_ui.section(cur, iid, rep)
+
+# ------------------------------------------------------------------ timeline
 st.subheader("Timeline")
 st.caption("Every event by the involved identities (and non-organisation IPs) around the incident. Filled markers were flagged by a rule or the IP layer; "
            "blue rings fall inside an anomalous window; grey is context.")
@@ -121,12 +131,6 @@ for a in alerts.itertuples():
 
 # ------------------------------------------------------------------ export
 st.subheader("Export report")
-flag_ev = tl[tl["flag"] != "CONTEXT"] if not tl.empty else tl
-rep_tl = [{"time": str(r.event_time), "identity": r.identity, "ip": r.source_ip, "event": r.event_name, "region": r.aws_region,
-           "error": r.error_code, "risk": r.flag} for r in flag_ev.itertuples()]
-raw = D.raw_events(cur, list(flag_ev["event_id"])) if not flag_ev.empty else []
-rep = reporting.build_report(inc, json.loads(alerts.drop(columns=["matched_event_ids"]).to_json(orient="records", date_format="iso")), rep_tl, raw,
-                             notes=st.session_state.get(f"nt_{iid}", inc.get("notes") or ""))
 c1, c2, c3 = st.columns(3)
 c1.download_button("⬇ Markdown report", reporting.to_markdown(rep), file_name=f"{iid}.md", mime="text/markdown", width="stretch")
 c2.download_button("⬇ JSON report", json.dumps(rep, indent=1, default=str), file_name=f"{iid}.json", mime="application/json", width="stretch")

@@ -23,3 +23,6 @@ dist/
 docs/INTERVIEW.md
 PROGRESS.md
 DECISIONS_AND_CONCERNS.md
+data/llm_cache/
+logs/
+data/*.joblib

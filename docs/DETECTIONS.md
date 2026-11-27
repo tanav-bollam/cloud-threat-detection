@@ -82,6 +82,16 @@ ip:
   blocked_cidr_file: config/ip_blocklist.txt
 ```
 
+## VPC flow-log correlation (live mode and batch; synthetic flow logs)
+
+| ID | Severity | MITRE | Title | What it detects |
+| :--- | :--- | :--- | :--- | :--- |
+| FL001 | HIGH | Impact / T1496 | Outbound connections to cryptocurrency-mining pool ports | An instance made repeated outbound connections to ports used by cryptocurrency-mining pools (stratum). Correlated with the CloudTrail launch of the instance. |
+| FL002 | HIGH | Defense Impairment / T1685.002 | VPC flow logging stopped: records ceased after DeleteFlowLogs | A flow log was deleted and no further records arrived for it while other flow logs kept reporting, confirming that network visibility was lost. |
+| FL003 | MEDIUM | Initial Access / T1133 | Internet probed a port that was just opened to the world | A security group was opened to 0.0.0.0/0 on a port and accepted inbound connections from several internet hosts shortly afterwards. |
+
+In the live pipeline these run each time a 10-minute window of flow records closes (set `CTD_FLOWS=0` to switch them off in the dashboard). They are not part of the headline ablation in RESULTS; their own measurement, with its caveats, is in RESULTS section 9.
+
 ## Behavioural anomaly layer (IsolationForest)
 
 Identity × 15-minute windows sliding every 5 minutes. Features are computed against the identity's own baseline (known IPs, networks, countries, user agents, regions, active hours, typical volume). Trained on benign windows only; the alert threshold is calibrated on a benign validation week. Each flagged window carries SHAP reasons.

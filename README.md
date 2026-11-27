@@ -56,6 +56,7 @@ Generated from `reports/*.json`. Synthetic numbers are optimistic (the detectors
                                                                                          |-- IP layer (impossible travel, shared IP, many IPs, blocklist)
                                                                                          v
                                               scoring -> alerts -> incidents (MITRE chain, severity, status)  --> DuckDB --> Streamlit
+ live mode also simulates VPC flow logs and joins them to CloudTrail (FL001-FL003); optional local-LLM summaries describe an incident on request
 ```
 
 - **Labels never reach the detectors.** Ground truth lives in a separate table and is read only by evaluation code; tests enforce it.
@@ -81,7 +82,8 @@ The synthetic numbers above are optimistic because the detectors and the generat
 | Train the models | `python scripts/train.py` |
 | Evaluate (ablations, per-scenario P/R/F1) | `python scripts/evaluate.py --cache` |
 | Stealth robustness study | `python scripts/robustness.py` |
-| Live pipeline, headless | `python scripts/run_live.py --speed 150 --sim-hours 3 --inject S1+S2+S3+S4+S5@1500` |
+| Live pipeline, headless | `python scripts/run_live.py --speed 150 --sim-hours 3 --inject S1+S2+S3+S4+S5@1500` (add `--flows` for the flow-log rules) |
+| Evaluate the AI summaries (needs Ollama) | `python scripts/evaluate_summaries.py --set test --models qwen3.5:4b,qwen3:8b` |
 | Ingest your own CloudTrail export | `python scripts/ingest_cloudtrail.py PATH --out data/mine.duckdb` |
 | Real data: flaws.cloud | `python scripts/load_flaws.py` then `python scripts/validate_real.py` |
 | Regenerate the docs and this table | `python scripts/make_results.py` |
@@ -93,6 +95,12 @@ The synthetic numbers above are optimistic because the detectors and the generat
 ## Security notes
 
 The dashboard is a local analyst tool and has **no authentication**. `docker compose` therefore publishes it on `127.0.0.1` only; do not expose it to an untrusted network without an authenticating proxy in front. The analyst SQL box is restricted by an allowlist (only `events`, `alerts` and `incidents`; no file, environment or system access) with a row cap and a timeout. See [`SECURITY.md`](SECURITY.md) for the trust model and how to report a problem.
+
+## Optional AI incident summaries (local, free)
+
+The Investigation page always shows a summary built by fixed rules. If you install [Ollama](https://ollama.com) and run `ollama pull qwen3.5:4b` (about 3.4 GB, Apache 2.0), you can enable a button on the **Settings** page that has a model **on your own machine** write it instead. No API key, no account, no cost, and no incident data leaves the computer.
+
+The model only describes; it never changes detection, severity or status. Because log values can be chosen by an attacker, it is not shown them: names are replaced by labels (`ACTOR_1`) and put back afterwards, and free text is passed only if it has one of the detectors' own formats. Replies that mention anything not in the incident, give a verdict such as "benign", or skip the most severe alerts are discarded in favour of the rule-built summary. Passing those checks does **not** make a summary correct. `scripts/evaluate_summaries.py` measures how often replies pass, how long they take, whether planted text steers the model, and which errors the checks miss; the full held-out run has not been completed yet, so no results are quoted here. While loaded, the 4B model held about 7 GB of system RAM on the test laptop, and it is released two minutes after the last request.
 
 ## Optional alerting
 
@@ -107,13 +115,13 @@ The **Settings** page can send HIGH/CRITICAL alerts to a free Discord or Slack i
 ```
 config/    org personas, attack scenarios, detector + scoring settings, response playbook
 rules/     YAML detection rules (R001-R041)
-src/       generator/ detection/ pipeline/ (live engine, ingest, storage) integrations/ (webhook)
+src/       generator/ detection/ pipeline/ (live engine, ingest, storage) integrations/ (webhook) summaries/ (local LLM)
 app/       Streamlit dashboard (pages/) and its data layer
 scripts/   generate, train, evaluate, robustness, run_live, validate_real, make_results, build_demo, build_showcase
 demo/      committed ~20 MB pre-trained models + recorded snapshot (the offline demo)
 reports/   measured metrics (JSON) that every doc is generated from
 docs/      RESULTS.md, DETECTIONS.md, REAL_DATA_FINDINGS.md, screenshots/
-tests/     ~200 tests: rules fixtures, features, live engine, dashboard pages, ingestion, webhook
+tests/     ~500 tests: rules fixtures, features, live engine, dashboard pages, ingestion, webhook
 ```
 
 ## Limitations

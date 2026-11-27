@@ -11,6 +11,9 @@ services:
       CTD_SPEED: "120"          # simulated seconds per real second
       CTD_SCALE: "0.3"          # benign volume multiplier
       # CTD_WEBHOOK_URL: ""     # optional Discord/Slack incoming webhook (kept out of the settings file)
+      # Optional AI summaries from Ollama running on the host (then enable them on the Settings page):
+      # CTD_OLLAMA_URL: "http://host.docker.internal:11434"
+      # CTD_OLLAMA_ALLOWED_HOSTS: "host.docker.internal"
     volumes:
       - ctd-data:/app/data      # live database and saved settings survive restarts
     restart: unless-stopped

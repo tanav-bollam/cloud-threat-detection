@@ -10,6 +10,7 @@ from app import common as C
 from src import settings as S
 from src.detection.rules_engine import load_rules
 from src.integrations.webhook import WebhookNotifier, valid_url
+from src.summaries.client import OllamaClient, OllamaError
 
 C.sidebar()
 st.title("Settings")
@@ -66,11 +67,29 @@ if st.button("Send a test message", disabled=not (url or env_locked)):
         tester.close()
         (st.success if ok else st.error)("Test message sent." if ok else f"Test failed: {detail}")
 
+# ---------------------------------------------------------------------------------- local AI summaries
+st.subheader("AI incident summaries (optional, local)")
+st.caption("A language model running on this machine with Ollama (free) writes a plain-language summary on the Incident Investigation page when you ask for it. "
+           "It never changes detection, severity or risk. Text that fails the fact checks is replaced by the rule-built summary.")
+l1, l2 = st.columns([1, 2])
+llm_on = l1.checkbox("Enable AI summaries", value=bool(cur.llm_enabled), key="set_llm_on")
+llm_model = l2.text_input("Model (download it first with `ollama pull`)", value=cur.llm_model, key="set_llm_model")
+if st.button("Check the local model server"):
+    try:
+        have = OllamaClient(timeout=5.0).local_models()
+        if llm_model in have or f"{llm_model}:latest" in have:
+            st.success(f"Ollama is reachable and the model {C.md_escape(llm_model)} is installed.")
+        else:
+            st.warning(f"Ollama is reachable but {C.md_escape(llm_model)} is not installed. Local models: {C.md_escape(', '.join(have)) or 'none'}.")
+    except OllamaError as ex:
+        st.error(C.md_escape(str(ex)))
+
 # ---------------------------------------------------------------------------------- save
 b1, b2, _ = st.columns([1, 1, 3])
 if b1.button("Save & apply", type="primary"):
     new = S.Settings(disabled_rules=sorted(edited.loc[~edited["Enabled"], "ID"]), dedupe_s=float(dedupe), anomaly_sensitivity=float(sens),
-                     webhook_url=url if not env_locked else "", webhook_min_severity=sev)
+                     webhook_url=url if not env_locked else "", webhook_min_severity=sev,
+                     llm_enabled=bool(llm_on), llm_model=llm_model.strip())
     errs = new.validate()
     if errs:
         for e in errs:

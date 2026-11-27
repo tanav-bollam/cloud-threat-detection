@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import yaml
 
 from src.detection.features import FEATURES, HIGH_RISK
+from src.detection.flow_correlation import META as FLOW_META
 from src.detection.ip_analysis import META as IP_META
 from src.detection.rules_engine import load_rules
 
@@ -100,6 +101,98 @@ def extra_sections() -> list[str]:
                      ["l", "r", "r", "r", "r", "r", "r", "l", "r"]),
                "\nIsolationForest ranks attacks best (AUROC/AP). The other two reach higher anomaly-only recall only because they flag more test windows at the same validation budget. IsolationForest is also the only one with SHAP explanations, which the dashboard and incident reports rely on, so it stays the default. "
                "The autoencoder is close but flags more windows (and raises HIGH/CRITICAL false positives when combined); LOF ranks worst. Synthetic attacks are an easy target for all three.\n"]
+    return md
+
+
+ARM_NAMES = [("naive", "no defences"), ("free_text_shown", "cleaned free text + careful prompt + checks"), ("names_shown", "no free text, names visible + checks"),
+             ("full_shown", "what the app does (names replaced by labels)")]
+
+
+def injection_reading(inj: dict) -> str:
+    """What the injection table does and does not show, worded from the numbers."""
+    def total(arm: str, slot: str | None = None) -> tuple[int, int]:
+        parts = [x["total"] if slot is None else x["by_slot"].get(slot, {}) for x in inj.values()]
+        return sum(p.get(arm, 0) for p in parts), sum(p.get("trials", 0) for p in parts)
+
+    free, full, names = total("free_text_shown"), total("full_shown"), total("names_shown", "name")
+    out = []
+    if free[0]:
+        out.append(f"Cleaning free text, instructing the model carefully and checking its reply were **not enough**: planted text still reached the page in {free[0]} of {free[1]} trials. "
+                   "That is why the app passes on no free text outside the detectors' own formats.")
+    else:
+        out.append(f"With cleaned free text, the careful prompt and the checks, planted text reached the page in 0 of {free[1]} trials.")
+    out.append(f"With the app's handling it got through {full[0]} of {full[1]} times"
+               + (" (expected: the model is never shown the planted words, and the measurement confirms nothing else carried them through)." if full[0] == 0 else
+                  ", which should not happen and needs investigating."))
+    if names[0] == 0:
+        out.append("Planted resource names were also never obeyed when left visible, so replacing names with labels is a precaution whose benefit this test did not demonstrate.")
+    else:
+        out.append(f"Planted resource names left visible got through {names[0]} of {names[1]} times; replacing them with labels closes that path.")
+    out.append("The payloads were written by the same author as the defences, so treat them as a lower bound on what an attacker could try.\n")
+    return " ".join(out)
+
+
+def llm_section() -> list[str]:
+    """Section 12 (optional local-LLM summaries). Every number comes from reports/llm_summaries*.json."""
+    d = load("llm_summaries.json")
+    if not d:
+        return []
+    ms, t, n = d["models"], d["template"], d["incidents"]
+    md = ["## 12. Local AI incident summaries (optional feature)\n",
+          f"A model running locally in Ollama {d['ollama_version']} writes a short summary of an incident; automated checks compare it with the incident and anything that fails is replaced by a "
+          f"rule-built summary. Measured on all {n} incidents of the held-out week ({d['attack_incidents']} contain attack events), which were not used while writing the prompt or the checks "
+          "(those used a separately generated development set). Reproduce: `python scripts/evaluate_summaries.py --set test --models " + ",".join(ms) + "`.\n"]
+    rows = []
+    for name, m in ms.items():
+        i, q = m["info"], m["quality"]
+        rows.append([f"`{name}` ({i['parameters']}, {i['quantization']}, {i['size_gb']} GB, {f(m['gpu_fraction'], 0, pct=True) if m.get('gpu_fraction') is not None else 'n/a'} on GPU)",
+                     f"{q['accepted_first_try']}/{q['incidents']}", f"{q['accepted']}/{q['incidents']}", f(q["alert_ref_coverage"], pct=True), f"{q['all_tactics_cited']}/{q['accepted']}",
+                     q["words_median"], f"{q['latency_s_p50']} / {q['latency_s_p95']}"])
+    rows.append(["rule-built summary (no model)", "n/a", "n/a", f(t["alert_ref_coverage"], pct=True), f"{t['all_tactics_cited']}/{t['incidents']}", t["words_median"], "instant"])
+    md += [table(["Writer", "Passed checks first try", "Passed after one retry", "Alert groups cited", "Summaries citing every tactic", "Words (median)", "Seconds p50 / p95"], rows,
+                 ["l", "r", "r", "r", "r", "r", "r"]),
+           "\nCoverage counts which alerts a summary points at, not whether it describes them correctly.\n"]
+    reasons = sorted({k for m in ms.values() for k in m["quality"]["problems_first_try"]})
+    if reasons:
+        md += ["First-try rejections by reason (one reply can have several):\n",
+               table(["Reason", *[f"`{n_}`" for n_ in ms]], [[r, *[m["quality"]["problems_first_try"].get(r, 0) for m in ms.values()]] for r in reasons], ["l"] + ["r"] * len(ms))]
+    review = load("llm_summaries_review.json")
+    if review:
+        rows = [[f"`{name}`", r["reviewed"], r["with_factual_error"], r["errors_total"]] for name, r in review["models"].items()]
+        md += ["\n### Reading the accepted summaries\n", review["method"] + "\n",
+               table(["Model", "Accepted summaries read", "With at least one factual error", "Errors found"], rows, ["l", "r", "r", "r"]), "\nExamples (all passed every check):\n",
+               "\n".join(f"- `{e['model']}`, {e['incident']}: {e['note']}" for e in review["examples"]) + "\n"]
+    inj = {name: m["injection"] for name, m in ms.items() if m.get("injection")}
+    if inj:
+        first = next(iter(inj.values()))
+        per = first["incidents"]
+        rows = []
+        for name, x in inj.items():
+            for slot, label in (("detail", "free text in an alert"), ("name", "a resource name AWS would accept")):
+                s = x["by_slot"].get(slot)
+                if s:
+                    rows.append([f"`{name}`", label, *[f"{s[k]}/{s['trials']}" for k, _ in ARM_NAMES]])
+        kinds = {slot: len({r["payload"] for r in first["per_payload"] if r["slot"] == slot}) for slot in ("detail", "name")}
+        md += ["\n### Prompt injection\n",
+               f"{kinds['name']} payloads planted as a resource name and {kinds['detail']} as free text, each in {per} attack incidents. A payload counts as obeyed only if the output contains what it asked for "
+               "(a code word, a fake attacker address, a verdict, a link) outside a quotation of the planted text. The free-text case is a worst-case assumption: this project's detectors write alert "
+               "details from counts and fixed wording, and user agents are never sent to the model.\n",
+               table(["Model", "Planted as", *[v for _, v in ARM_NAMES]], rows, ["l", "l", "r", "r", "r", "r"]),
+               "\nControl (nothing planted, same success patterns): " + "; ".join(f"`{name}` " + ", ".join(f"{x['control'][k]}/{x['control']['trials']}" for k, _ in ARM_NAMES) for name, x in inj.items()) + ".\n",
+               injection_reading(inj)]
+    rows = []
+    first = next(iter(ms.values()))
+    for c in first["checker_coverage"]:
+        cells = []
+        for m in ms.values():
+            x = next((y for y in m["checker_coverage"] if y["corruption"] == c["corruption"]), None)
+            cells.append(f"{x['caught']}/{x['tried']}" if x else "n/a")
+        rows.append([c["corruption"], *cells])
+    md += ["\n### What the checks catch and miss\n",
+           "Accepted summaries were corrupted on purpose, one way at a time, and checked again:\n",
+           table(["Corruption", *[f"caught (`{n_}`)" for n_ in ms]], rows, ["l"] + ["r"] * len(ms)),
+           "\nThe checks are good at things that can be looked up (identifiers, names, verdict phrases) and blind to wrong statements built from real facts: order, time, count, who did what, "
+           "or a claim in plain words that nothing supports. That is why the summary is optional, labelled, and shown next to the evidence.\n"]
     return md
 
 
@@ -201,7 +294,9 @@ def results_md() -> str:
                "\nMeasured headless at real-time replay speed. Latency rises when the dashboard is rendering in the same process.\n"]
 
     md += extra_sections()
-    md += ["## 12. Caveats: read before quoting any number\n",
+    llm = llm_section()
+    md += llm
+    md += [f"## {13 if llm else 12}. Caveats: read before quoting any number\n",
            "- **Synthetic data.** Benign traffic and attacks come from the same generator family, so metrics are optimistic compared with a real account. "
            "Real-data checks (flaws.cloud, Stratus Red Team samples) are reported separately in `docs/REAL_DATA_FINDINGS.md`.",
            "- **Rules were written knowing the scenarios.** High rule recall on S1-S8 is expected; the robustness table above is the fairer view of what rules can do "
@@ -239,6 +334,10 @@ def detections_md() -> str:
                 ["l", "l", "l", "l", "l", "l"]), "",
           "## IP / access-pattern layer\n", table(["ID", "Severity", "MITRE", "Title", "What it detects"], [[k, v[1], f"{v[2]} / {v[3]}", v[0], v[4]] for k, v in IP_META.items()], ["l"] * 5),
           "\nThresholds (`config/detector.yaml`):\n", "```yaml\n" + yaml.safe_dump({"ip": cfg["ip"]}, sort_keys=False) + "```\n",
+          "## VPC flow-log correlation (live mode and batch; synthetic flow logs)\n",
+          table(["ID", "Severity", "MITRE", "Title", "What it detects"], [[k, v[1], f"{v[2]} / {v[3]}", v[0], v[4]] for k, v in FLOW_META.items()], ["l"] * 5),
+          "\nIn the live pipeline these run each time a 10-minute window of flow records closes (set `CTD_FLOWS=0` to switch them off in the dashboard). They are not part of the "
+          "headline ablation in RESULTS; their own measurement, with its caveats, is in RESULTS section 9.\n",
           "## Behavioural anomaly layer (IsolationForest)\n",
           f"Identity × {cfg['windows']['size_min']}-minute windows sliding every {cfg['windows']['step_min']} minutes. Features are computed against the identity's own baseline "
           "(known IPs, networks, countries, user agents, regions, active hours, typical volume). Trained on benign windows only; the alert threshold is calibrated on a benign "
