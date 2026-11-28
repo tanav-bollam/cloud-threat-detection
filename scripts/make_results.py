@@ -152,11 +152,13 @@ def llm_section() -> list[str]:
     md += [table(["Writer", "Passed checks first try", "Passed after one retry", "Alert groups cited", "Summaries citing every tactic", "Words (median)", "Seconds p50 / p95"], rows,
                  ["l", "r", "r", "r", "r", "r", "r"]),
            "\nCoverage counts which alerts a summary points at, not whether it describes them correctly.\n"]
+    review = load("llm_summaries_review.json")
+    if review and review.get("run_notes"):
+        md += ["How this run was made:\n", "\n".join(f"- {note}" for note in review["run_notes"]) + "\n"]
     reasons = sorted({k for m in ms.values() for k in m["quality"]["problems_first_try"]})
     if reasons:
         md += ["First-try rejections by reason (one reply can have several):\n",
                table(["Reason", *[f"`{n_}`" for n_ in ms]], [[r, *[m["quality"]["problems_first_try"].get(r, 0) for m in ms.values()]] for r in reasons], ["l"] + ["r"] * len(ms))]
-    review = load("llm_summaries_review.json")
     if review:
         rows = [[f"`{name}`", r["reviewed"], r["with_factual_error"], r["errors_total"]] for name, r in review["models"].items()]
         md += ["\n### Reading the accepted summaries\n", review["method"] + "\n",

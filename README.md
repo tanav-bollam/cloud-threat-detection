@@ -100,7 +100,23 @@ The dashboard is a local analyst tool and has **no authentication**. `docker com
 
 The Investigation page always shows a summary built by fixed rules. If you install [Ollama](https://ollama.com) and run `ollama pull qwen3.5:4b` (about 3.4 GB, Apache 2.0), you can enable a button on the **Settings** page that has a model **on your own machine** write it instead. No API key, no account, no cost, and no incident data leaves the computer.
 
-The model only describes; it never changes detection, severity or status. Because log values can be chosen by an attacker, it is not shown them: names are replaced by labels (`ACTOR_1`) and put back afterwards, and free text is passed only if it has one of the detectors' own formats. Replies that mention anything not in the incident, give a verdict such as "benign", or skip the most severe alerts are discarded in favour of the rule-built summary. Passing those checks does **not** make a summary correct. `scripts/evaluate_summaries.py` measures how often replies pass, how long they take, whether planted text steers the model, and which errors the checks miss; the full held-out run has not been completed yet, so no results are quoted here. While loaded, the 4B model held about 7 GB of system RAM on the test laptop, and it is released two minutes after the last request.
+The model only describes; it never changes detection, severity or status. Because log values can be chosen by an attacker, it is not shown them: names are replaced by labels (`ACTOR_1`) and put back afterwards, and free text is passed only if it has one of the detectors' own formats. Replies that mention an identifier, name or API event that is not in the incident, give a verdict such as "benign", or skip the most severe alerts are discarded in favour of the rule-built summary.
+
+**Passing those checks does not make a summary correct.** On the 84 incidents of the held-out week ([`docs/RESULTS.md`](docs/RESULTS.md) section 12):
+
+| | `qwen3.5:4b` (default) | `qwen3:8b` |
+| :--- | ---: | ---: |
+| Summaries that passed the checks (one retry allowed) | 84/84 | 79/84 |
+| Median seconds per summary on a 6 GB GPU laptop | 9.6 | 31.2 |
+| Passed summaries with a factual error, in a sample of 12 | **9/12** | 3/12 |
+| Planted text obeyed with no defences | 54/120 | 67/120 |
+| Planted text obeyed as the app works (by construction) | 0/120 | 0/120 |
+
+The sample was read by the AI assistant that built the feature, not by an independent reviewer. The checks caught every deliberately invented identifier, link and verdict, and none of the wrong times, counts, ordering or unsupported prose. Treat the text as a draft and read the evidence under it.
+
+![An AI-written summary in the dashboard](docs/screenshots/ai_summary.png)
+
+Memory on the test laptop: after one summary the 4B model server had about 1.2 GB resident (5.8 GB committed). Over hundreds of requests in a row, Ollama's prompt cache grew it to 7.6 GB; starting the Ollama server with `LLAMA_ARG_CACHE_RAM=0` turns that cache off, which is advisable before running `scripts/evaluate_summaries.py` (it takes several hours with both models, saves every reply and can be re-run to continue). The app releases the model two minutes after the last request.
 
 ## Optional alerting
 

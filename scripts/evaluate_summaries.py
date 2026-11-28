@@ -333,6 +333,8 @@ def model_info(client: OllamaClient, model: str) -> dict:
 
 
 def loaded_on_gpu(client: OllamaClient, model: str) -> float | None:
+    # load first: on a resumed run every reply comes from the cache, so the model would otherwise not be in memory to measure
+    client._request("/api/generate", {"model": model, "keep_alive": "2m", "options": {"num_ctx": 8192}}, timeout=300)
     for m in client._request("/api/ps").get("models", []):
         if m.get("name") == model and m.get("size"):
             return round(m.get("size_vram", 0) / m["size"], 2)

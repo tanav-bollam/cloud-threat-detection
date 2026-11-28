@@ -16,7 +16,7 @@ Full spec: `SPEC.md`. Progress: `PLAN.md`. Everything must be free/open source; 
 - Packaging: `docker compose up` (http://localhost:8501); `scripts/build_demo.py` rebuilds demo/ (needs models/); `scripts/build_showcase.py` builds site/; `scripts/make_results.py` also refreshes the README results block. Settings in data/settings.json (CTD_SETTINGS), webhook via CTD_WEBHOOK_URL.
 - Summarize: `.venv/Scripts/python.exe scripts/summarize.py data/week.duckdb`
 - Flow logs: `scripts/generate_flows.py --db X.duckdb` + `scripts/evaluate_flows.py` (batch); live engine takes `flows=True` (dashboard on unless CTD_FLOWS=0; `run_live.py --flows`).
-- AI summaries (optional, local Ollama, off by default): `src/summaries/`; tests use a fake server. Evaluate with `scripts/evaluate_summaries.py --set dev|test` (needs Ollama at CTD_OLLAMA_URL, default loopback; replies cached in data/llm_cache). Tune on dev only; never send the model attacker-chosen strings.
+- AI summaries (optional, local Ollama, off by default): `src/summaries/`; tests use a fake server. Evaluate with `scripts/evaluate_summaries.py --set dev|test` (needs Ollama at CTD_OLLAMA_URL, default loopback; replies cached in data/llm_cache; hours long, so start Ollama with LLAMA_ARG_CACHE_RAM=0). Hand-review notes live in reports/llm_summaries_review.json. Tune on dev only; never send the model attacker-chosen strings.
 
 ## Conventions
 - Imports are `from src.generator...`; pytest has `pythonpath=["."]`; scripts insert the repo root into `sys.path`.

@@ -1,0 +1,42 @@
+{
+ "method": "Read by the AI coding assistant that built the feature, so this is neither an independent nor a human review. 12 incidents were drawn at random (seed `summary-review`) from the 79 whose summaries both models had passed. A factual error is a statement in the headline, summary or why-it-matters text that contradicts the incident facts or states something they do not show. A repeated claim counts once. Hedged interpretations and judgement words such as \"unauthorized\" were not counted, and the \"check first\" list was not scored. Another reader could draw these lines differently.",
+ "models": {
+  "qwen3.5:4b": {
+   "reviewed": 12,
+   "with_factual_error": 9,
+   "errors_total": 19
+  },
+  "qwen3:8b": {
+   "reviewed": 12,
+   "with_factual_error": 3,
+   "errors_total": 3
+  }
+ },
+ "examples": [
+  {
+   "model": "qwen3.5:4b",
+   "incident": "INC-57A314A1",
+   "note": "says the travel took under two hours (the alert says 531.8 minutes), reports a login and an instance creation that no event shows, and omits that starting the instance failed."
+  },
+  {
+   "model": "qwen3.5:4b",
+   "incident": "INC-0FB0EB22",
+   "note": "says several buckets and snapshots were made public; there was one of each, and the snapshot was shared with one external account."
+  },
+  {
+   "model": "qwen3.5:4b",
+   "incident": "INC-E635345E",
+   "note": "reads the anomaly signal `high_risk_share` (the share of high-risk calls) as \"high-risk sharing\". The same misreading appears in four other sampled summaries from this model."
+  },
+  {
+   "model": "qwen3:8b",
+   "incident": "INC-8D966795",
+   "note": "says the S3 bucket was accessed from two regions; the facts list the regions and the bucket separately."
+  }
+ ],
+ "run_notes": [
+  "Timings come from one laptop (6 GB GPU, 15 GB RAM) that was also in use. The 4B model fitted on the GPU; the 8B model ran partly on the CPU.",
+  "The run was interrupted for low memory and resumed from saved replies. Ollama's server-side prompt cache, which can grow to 8 GB of system RAM, was on while the 4B summaries and most of its injection trials were generated, and off (`LLAMA_ARG_CACHE_RAM=0`) for everything from the 8B model. Compare timings between the models with that in mind.",
+  "Injection matches are found by text pattern. Replaying the no-defence, visible-name and app trials from the saved replies reproduced their counts; the matches that were read showed the model repeating the planted claim, in some cases with a hedge. None of the prompts the app's handling sent contained the planted text."
+ ]
+}

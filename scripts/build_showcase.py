@@ -146,7 +146,8 @@ def main() -> None:
 
     caps = {"overview": "Overview: live KPIs, alert markers on the event stream, top risky identities", "investigation": "Incident investigation: timeline, MITRE chain, why each alert fired, report export",
             "simulator": "Attack simulator: inject a labeled attack, compare with what was detected", "incidents": "Alerts and incidents queue with triage actions", "forensics": "Forensics search with pivots and read-only SQL",
-            "quality": "Detection quality: ablations, per-scenario results", "robustness": "Stealth robustness study", "real_data": "Real data: flaws.cloud and Stratus validation", "settings": "Settings: rules, deduplication, sensitivity, webhook"}
+            "quality": "Detection quality: ablations, per-scenario results", "robustness": "Stealth robustness study", "real_data": "Real data: flaws.cloud and Stratus validation", "settings": "Settings: rules, deduplication, sensitivity, webhook",
+            "ai_summary": "Optional local-AI summary (off by default). This text passed the fact checks, which cannot catch every kind of error"}
     figs = "".join(f'<figure><a href="img/{f.name}"><img src="img/{f.name}" alt="{html.escape(caps.get(f.stem, f.stem))}" loading="lazy"></a><figcaption>{html.escape(caps.get(f.stem, f.stem))}</figcaption></figure>' for f in shots)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     body = f"""
