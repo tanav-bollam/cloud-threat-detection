@@ -44,7 +44,12 @@ def table(headers: list[str], rows: list[list], align: list[str] | None = None) 
 def f(x, nd=2, pct=False):
     if x is None:
         return "n/a"
-    return f"{x*100:.1f}%" if pct else (f"{x:.{nd}f}".rstrip("0").rstrip(".") if isinstance(x, float) else str(x))
+    if pct:
+        return f"{x*100:.1f}%"
+    if not isinstance(x, float):
+        return str(x)
+    text = f"{x:.{nd}f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text  # trim decimals only: "10" must not become "1"
 
 
 def pctl(vals, q):

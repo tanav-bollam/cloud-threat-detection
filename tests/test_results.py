@@ -35,6 +35,13 @@ def test_scenario_prf_hand_computed(tmp_path):
 
 
 # ---------------------------------------------------------------------------------------------- generated docs
+def test_number_format_trims_decimals_but_keeps_whole_number_zeros():
+    from scripts.make_results import f
+    assert [f(x, 0) for x in (0.0, 10.0, 100.0, 4550.0, 18.4)] == ["0", "10", "100", "4550", "18"]
+    assert [f(x) for x in (0.0, 10.0, 100.0, 2.50, 3.29)] == ["0", "10", "100", "2.5", "3.29"]
+    assert f(None) == "n/a" and f(7) == "7" and f(0.5, pct=True) == "50.0%"
+
+
 def fake_layer(recall, fp):
     ps = {s: {"event": {"precision": 0.5, "recall": 1.0, "f1": 0.667}, "incident": {"precision": 0.5, "recall": recall, "f1": 0.6}, "injections": 4, "detected": 3} for s in ("S1", "S2")}
     return {"alerts": 10, "alert_injection_recall": recall, "event_level": {"precision": 0.91, "recall": 0.92, "f1": 0.9}, "ttd_p50_s": 12.0, "ttd_p95_s": 345.0, "ttd_sim_s": [0.0, 5.0, 300.0],
